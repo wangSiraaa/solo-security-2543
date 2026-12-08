@@ -72,7 +72,21 @@ class Verifier:
         self.engine = Engine(lib, material=material)
 
     # -- replay -------------------------------------------------------------
-    def replay(self, receipt: Receipt) -> ReplayReport:
+    def replay(self, receipt: Receipt, *, as_of_issue: bool = False) -> ReplayReport:
+        """Replay a receipt under every hypothesised truth.
+
+        ``as_of_issue=False`` (default) applies the *current* material ledger to
+        every step: it answers "could this exact record be produced right now?".
+
+        ``as_of_issue=True`` answers a different, historical question: "did this
+        receipt truthfully record what the reader was once handed?".  A page that
+        was really delivered is a settled fact recorded in the transcript, so a
+        later withdrawal of that content must not make the historical step
+        mismatch.  Content withheld at the time and never delivered (a
+        ``withdrawn``/``no_material`` step, or a page only shown in ``offered``)
+        is still judged under the current ledger, and tampering is still rejected
+        because every status, offered set and reason is recomputed and compared.
+        """
         if receipt.library != self.lib.digest:
             raise ValueError("receipt belongs to a different library")
         survivors: list[tuple[str, ...]] = []
@@ -81,7 +95,7 @@ class Verifier:
         per: list[tuple[tuple[str, ...], bool, str]] = []
 
         for world in self.engine.worlds():
-            ok, why = self._reproduces(world, receipt)
+            ok, why = self._reproduces(world, receipt, as_of_issue)
             answer = self.engine.answer(world)
             per.append((answer, ok, why))
             if ok:
@@ -100,14 +114,30 @@ class Verifier:
             per_hypothesis=tuple(per),
         )
 
-    def _reproduces(self, world: dict, receipt: Receipt) -> tuple[bool, str]:
+    def _reproduces(self, world: dict, receipt: Receipt,
+                    as_of_issue: bool = False) -> tuple[bool, str]:
+        # Historical replay uses a private engine so the verifier's current
+        # ledger is never mutated.  Before each observed step, the contents the
+        # reader had already seen (delivered pages, and the menu offered set)
+        # are restored to "held": the integrity-signed transcript is evidence
+        # they were honoured at issue time, even if they have since been
+        # withdrawn.  Everything else stays under the current ledger.
+        engine = self.engine
+        hist = Engine(self.lib, material=self.engine.material()) if as_of_issue else None
         prefix: tuple[Step, ...] = ()
+        seen_held: set[str] = set()
         for i, observed in enumerate(receipt.transcript):
-            q = self.engine._by_text.get(observed.wording)
+            if hist is not None:
+                seen_held.update(observed.offered)
+                seen_held.update(d.content for d in observed.delivered)
+                for content in seen_held:
+                    hist.restore(content)
+                engine = hist
+            q = engine._by_text.get(observed.wording)
             if q is None:
                 return False, f"step {i}: unknown wording {observed.wording!r}"
-            emitted = self.engine._step(world, prefix, q)
-            if emitted != observed:
+            emitted = engine._step(world, prefix, q)
+            if emitted.rule_view() != observed.rule_view():
                 return False, self._explain(i, emitted, observed)
             prefix = prefix + (emitted,)
         return True, ""

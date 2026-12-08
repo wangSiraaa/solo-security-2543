@@ -31,19 +31,25 @@ class Receipt:
     puzzle_id: str
     transcript: tuple[Step, ...]
     sign: str = ""
+    desk_id: str = ""     # which desk/route issued this record
+    session_id: str = ""  # which teaching session the record belongs to
 
     # -- construction -------------------------------------------------------
     @staticmethod
     def build(*, ticket: str, library: str, puzzle_id: str,
-              transcript: Iterable[Step]) -> "Receipt":
+              transcript: Iterable[Step], desk_id: str = "",
+              session_id: str = "") -> "Receipt":
         steps = tuple(transcript)
         body = {
             "ticket": ticket,
             "library": library,
             "puzzle_id": puzzle_id,
             "transcript": [s.to_json() for s in steps],
+            "desk_id": desk_id,
+            "session_id": session_id,
         }
-        return Receipt(ticket, library, puzzle_id, steps, digest(body))
+        return Receipt(ticket, library, puzzle_id, steps, digest(body),
+                       desk_id, session_id)
 
     def to_json(self) -> dict:
         return {
@@ -52,6 +58,8 @@ class Receipt:
             "puzzle_id": self.puzzle_id,
             "transcript": [s.to_json() for s in self.transcript],
             "sign": self.sign,
+            "desk_id": self.desk_id,
+            "session_id": self.session_id,
         }
 
     @staticmethod
@@ -62,11 +70,14 @@ class Receipt:
             "library": d["library"],
             "puzzle_id": d["puzzle_id"],
             "transcript": [s.to_json() for s in steps],
+            "desk_id": d.get("desk_id", ""),
+            "session_id": d.get("session_id", ""),
         }
         sign = digest(body)
         if d.get("sign") != sign:
             raise ReceiptError("receipt integrity check failed")
-        return Receipt(d["ticket"], d["library"], d["puzzle_id"], steps, sign)
+        return Receipt(d["ticket"], d["library"], d["puzzle_id"], steps, sign,
+                       d.get("desk_id", ""), d.get("session_id", ""))
 
     def canonical(self) -> str:
         return canon(self.to_json())
@@ -75,7 +86,8 @@ class Receipt:
     def extend(self, step: Step) -> "Receipt":
         return Receipt.build(ticket=self.ticket, library=self.library,
                              puzzle_id=self.puzzle_id,
-                             transcript=self.transcript + (step,))
+                             transcript=self.transcript + (step,),
+                             desk_id=self.desk_id, session_id=self.session_id)
 
     @property
     def stage(self) -> int:

@@ -21,10 +21,18 @@ def check_receipt():
     print("Control: the original receipt earns a real continuation in normal stock.")
 
     withdrawn = {content_of(library, "p_cde")}
-    evidence = Verifier(library, material=withdrawn).replay(receipt)
+    # Historical replay: a page really handed over stays true even though its
+    # material has since been withdrawn (the default replay still models the
+    # current ledger and would correctly refuse a *fresh* issue of that page).
+    evidence = Verifier(library, material=withdrawn).replay(
+        receipt, as_of_issue=True)
     assert len(evidence.survivors) == 3, (
         "PAST_DELIVERY_ERASED: withdrawal must not erase a page already delivered"
     )
+    # And the current-ledger replay keeps its own meaning: it cannot reproduce a
+    # fresh draw of the recalled content, but it does not invent survivors either.
+    fresh = Verifier(library, material=withdrawn).replay(receipt)
+    assert len(fresh.survivors) == 0
     third = open_desk(library, withheld=withdrawn)
     _, remaining, _ = third.ask(receipt, "Q2")
     assert remaining.delivered_flag and remaining.content == content_of(library, "p_de")

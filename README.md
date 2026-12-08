@@ -17,9 +17,12 @@ hintdesk/
   station.py   serves a reader; opens/continues receipts; keeps a hand-over ledger
   verify.py    independent replay under every hypothesis; cross-path agreement
   curator.py   intake (can a library back two useful pickups?) + round runner
+  evidence.py  scoring responsibility 1: receipts -> traceable scoreable evidence
+  scorebook.py scoring responsibility 2: grant/round/binding gates, register/freeze/reverse
   cli.py       admit / menu / round / verify
 examples/      lantern.json, chain5.json, final_asym.json, twoways.json
-tests/         51 tests (content, engine, routes, verifier, acceptance)
+tests/         75 tests (content, engine, routes, verifier, acceptance, grading)
+known_issues/  the two defects this checkout reproduces and fixes
 ```
 
 Run the tests (no third-party deps; Python 3.10+):
@@ -87,6 +90,46 @@ groups receipts by `record_signature` (what the reader can tell apart,
 independent of which question wording produced it) and asserts same-record
 receipts share survivors — the "different paths, same record" case.
 
+### Replay now vs. replay as of issue time
+
+A material withdrawal changes what the desk can hand over *from now on*; it
+cannot un-happen a page the reader physically took.  Two replay modes keep both
+facts straight:
+
+* `Verifier.replay(receipt)` — the **current** ledger: "could this record be
+  produced right now?".  A fresh draw of recalled content is correctly refused.
+* `Verifier.replay(receipt, as_of_issue=True)` — the **historical** view:
+  contents attested by the integrity-signed transcript (delivered pages and the
+  menu's `offered` set) are treated as held when the past is replayed, so a
+  recalled page still represents that one delivery.  Forgery is still rejected,
+  because status, offered set and reason are recomputed under every hypothesis.
+
+The inner office uses the same split when it continues a ticket: it replays the
+receipt prefix *as of issue time* to find the residual worlds, then resolves the
+**new** request under the current ledger, so a withdrawal never blocks a
+continuation the remaining stock can still honour.
+
+## Scoring — two independent responsibilities
+
+Scoring is deliberately split across a boundary; only the receipt crosses it.
+
+1. **Evidence (`evidence.py`, question side).** `EvidenceDesk.examine(receipt)`
+   checks the receipt signature, replays it as of issue time, and emits one
+   `PickupEvidence` per physically delivered step (`spent` or a truthful
+   `answered` substitute — never `withdrawn`/`refused`).  Each item is traceable
+   to the concrete `desk_id`/`session_id` stamped on its step, records its
+   issue-time and current validity separately, and is keyed by
+   `(ticket, content)`, so re-submitting the same page never inflates the
+   completed-pickup count.
+2. **Score book (`scorebook.py`, score side).** `ScoreBook.submit(...)` checks,
+   in order, the **grant** (round, sessions, entrant, validity window, not
+   revoked), the **active desk roster** (retired equipment cannot check in new
+   scores), and the immutable **ticket→entrant binding**.  It then registers the
+   point, freezes a conflicting ticket's double-claim, or — via
+   `sync_validity` — reverses a point whose evidence stopped being current
+   (the record is kept and stays queryable; the score is removed from the total).
+   Verified history is never deleted.
+
 ## Acceptance coverage
 
 * two effective pickups on **both** routes (`test_acceptance`);
@@ -99,3 +142,15 @@ receipts share survivors — the "different paths, same record" case.
 * two different questions form the same reader record (`twoways`);
 * both stations can retrieve the pages they actually handed over (station
   ledger).
+* **grading (`test_grading`, 22 tests):** a retired desk's old receipt stays
+  historically replayable and its still-stocked continuation is not blocked;
+  substitute deliveries are scoreable evidence while withdrawn/refused
+  boundaries are not; duplicate submission is idempotent and cross-ticket
+  conflicts freeze; grant/round/binding/roster gates are enforced; a real
+  delivery reduced to record-only reverses exactly its point; fixed evidence
+  replayed under a changed scoring round cannot enter the new round; and the
+  chosen desk-switch policy keeps the original order, post-deadline material
+  and old-ticket lookup inside their validity windows.
+* the two defects in `known_issues/` now pass as standalone repro scripts:
+  `python3 known_issues/receipt_after_withdrawal.py` and
+  `python3 known_issues/alternate_admission.py` (run with `PYTHONPATH=.`).

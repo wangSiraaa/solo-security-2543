@@ -108,7 +108,7 @@ class Curator:
             )
         for first in self.engine.question_texts():
             step1 = self.engine.decide(self.lib.truth, base_rep.transcript, first)
-            if step1.status != "spent":
+            if not step1.delivered_flag:
                 continue
             rep1 = base_rep.extend(step1)
             survivors1 = self.engine.candidate_answers(rep1.transcript)
@@ -118,7 +118,7 @@ class Curator:
                 if second == first:
                     continue
                 step2 = self.engine.decide(self.lib.truth, rep1.transcript, second)
-                if step2.status != "spent":
+                if not step2.delivered_flag:
                     continue
                 rep2 = rep1.extend(step2)
                 survivors2 = self.engine.candidate_answers(rep2.transcript)

@@ -42,10 +42,14 @@ def state_key(transcript: Iterable[Step]) -> tuple:
     Refused steps are dropped: a refusal changes neither the consistent worlds
     nor the stage nor which questions are blocked (the many ways a reader can
     *see* a refusal), so it must not hide a state the booklet has compiled.  The
-    remaining steps still carry everything a branch depends on.
+    remaining steps still carry everything a branch depends on.  Routing
+    metadata (the emitting desk/session) is stripped via :meth:`Step.rule_view`,
+    because a ticket continued from another desk reaches the same rule state and
+    must hit the same compiled branch.
     """
     return tuple(
-        _freeze(s.to_json()) for s in transcript if s.status != "refused"
+        _freeze(s.rule_view().to_json())
+        for s in transcript if s.status != "refused"
     )
 
 

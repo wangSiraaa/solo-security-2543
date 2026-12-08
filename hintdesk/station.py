@@ -22,7 +22,6 @@ from .desk import InnerOffice
 from .engine import Step
 from .receipts import Receipt
 
-
 class Route(Protocol):
     library: str
     puzzle_id: str
@@ -63,15 +62,19 @@ class OfficeRouteAdapter:
 
 
 class Station:
-    def __init__(self, route: Route):
+    def __init__(self, route: Route, *, desk_id: str = "",
+                 session_id: str = ""):
         self.route = route
+        self.desk_id = desk_id
+        self.session_id = session_id
         self.library = route.library
         self.puzzle_id = getattr(route, "puzzle_id", "")
         self.ledger: list[dict] = []   # pages this station physically handed out
 
     def open(self, ticket: str) -> Receipt:
         return Receipt.build(ticket=ticket, library=self.library,
-                             puzzle_id=self.puzzle_id, transcript=())
+                             puzzle_id=self.puzzle_id, transcript=(),
+                             desk_id=self.desk_id, session_id=self.session_id)
 
     def receive(self, receipt: Receipt) -> Receipt:
         """Take custody of a receipt from another station (validates it)."""
@@ -93,6 +96,15 @@ class Station:
         """
         receipt = self.receive(receipt)
         step = self.route.serve(receipt, wording)
+        # stamp the concrete desk/session that emitted this step, so evidence
+        # can trace every delivered page to its originating desk even after the
+        # receipt is continued at a different desk
+        if self.desk_id or self.session_id:
+            step = Step(
+                wording=step.wording, kind=step.kind, stage=step.stage,
+                status=step.status, offered=step.offered,
+                delivered=step.delivered, reason=step.reason,
+                desk_id=self.desk_id, session_id=self.session_id)
         if step.delivered_flag:
             # keep an auditable record of the pages this station physically
             # handed over, so it can retrieve what it actually gave out

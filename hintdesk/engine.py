@@ -104,6 +104,8 @@ class Step:
     offered: tuple[str, ...]
     delivered: tuple[Delivered, ...] = ()
     reason: str = ""
+    desk_id: str = ""        # which concrete desk emitted this step
+    session_id: str = ""
 
     def to_json(self) -> dict:
         out = {
@@ -117,6 +119,10 @@ class Step:
             out["delivered"] = [d.to_json() for d in self.delivered]
         if self.reason:
             out["reason"] = self.reason
+        if self.desk_id:
+            out["desk_id"] = self.desk_id
+        if self.session_id:
+            out["session_id"] = self.session_id
         return out
 
     @staticmethod
@@ -129,6 +135,8 @@ class Step:
             offered=tuple(d.get("offered", ())),
             delivered=tuple(Delivered.from_json(x) for x in d.get("delivered", ())),
             reason=d.get("reason", ""),
+            desk_id=d.get("desk_id", ""),
+            session_id=d.get("session_id", ""),
         )
 
     @property
@@ -138,6 +146,18 @@ class Step:
     @property
     def content(self) -> str | None:
         return self.delivered[0].content if self.delivered else None
+
+    def rule_view(self) -> "Step":
+        """The step minus routing metadata (desk/session stamps).
+
+        Two steps that differ only in which concrete desk emitted them are the
+        same rule-level event: the independent verifier compares rule views, so
+        the desk/session trace on a transcript never affects replay truth.
+        """
+        if not (self.desk_id or self.session_id):
+            return self
+        return Step(self.wording, self.kind, self.stage, self.status,
+                    self.offered, self.delivered, self.reason)
 
 
 @dataclass(frozen=True)
@@ -342,13 +362,14 @@ class Engine:
         prefix = tuple(prefix)
         return self._step(world, prefix, q), self._decision(world, prefix, q)
 
-    def _step(self, world: World, prefix: tuple[Step, ...], q: Question) -> Step:
+    def _step(self, world: World, prefix: tuple[Step, ...], q: Question,
+              *, worlds: tuple[World, ...] | None = None) -> Step:
         kind = self.kind_of(q.text)
         blocking, stage = self._used_stage(prefix)
         guard = self._guard(q, blocking, stage)
         if guard is not None:
             return Step(q.text, kind, stage, REFUSED, (), (), guard)
-        W = self.residual(prefix)
+        W = self.residual(prefix) if worlds is None else list(worlds)
         offered = self.offered(q, W, blocking, stage)
         d = self.delivery_map(q, W, blocking, stage)[_wkey(world)]
         delivered = ()
@@ -380,9 +401,47 @@ class Engine:
             if q is None:
                 res = ()
             else:
-                res = tuple(w for w in prev if self._step(w, prefix[:-1], q) == step)
+                res = tuple(
+                    w for w in prev
+                    if self._step(w, prefix[:-1], q).rule_view()
+                    == step.rule_view())
         self._residual_cache[prefix] = res
         return res
+
+    def historical_worlds(self, prefix: Iterable[Step]) -> tuple[World, ...]:
+        """Worlds consistent with a prefix issued under an older material ledger.
+
+        A receipt that truthfully records a delivery stays meaningful after the
+        delivered content is withdrawn: the transcript (integrity-signed) is
+        evidence that the desk held that content at issue time, so contents the
+        reader was shown -- delivered pages and the menu's ``offered`` set -- are
+        treated as held while replaying the *past*.  Contents not attested by the
+        transcript stay under the current ledger.  When the current ledger
+        touches nothing the transcript shows, this is an ordinary replay.
+        """
+        prefix = tuple(prefix)
+        seen: set[str] = set()
+        for s in prefix:
+            seen.update(s.offered)
+            seen.update(d.content for d in s.delivered)
+        if not (seen & self._withheld):
+            return self.residual(prefix)
+        hist = Engine(self.lib, material=set(self._withheld) - seen)
+        return hist.residual(prefix)
+
+    def decide_at(self, world: World, prefix: Iterable[Step], wording: str,
+                  worlds: Iterable[World]) -> Step:
+        """Resolve one *new* request against explicit residual worlds.
+
+        The worlds come from :meth:`historical_worlds` (the past, replayed under
+        the issue-time ledger); every rule for the new request -- including the
+        current material ledger -- is still applied by this engine, so a page no
+        longer held is substituted or withdrawn now rather than silently served.
+        """
+        q = self._by_text.get(wording)
+        if q is None:
+            raise KeyError(f"unknown question wording {wording!r}")
+        return self._step(world, tuple(prefix), q, worlds=tuple(worlds))
 
     def consistent(self, transcript: Iterable[Step]) -> tuple[World, ...]:
         return self.residual(transcript)
